@@ -73,20 +73,40 @@ https://<github-username>.github.io/<repository-name>/
 
 ## Cloudflare Pages
 
+### 🏗️ Generate Locally First
+
+Before committing to Cloudflare Pages:
+
+1. Run `mdsite generate` locally to generate the required `.nvmrc` file and ensure the static site builds correctly.
+2. Include `.nvmrc` and `.gitignore` in your git commit, but not the `.output` directory (ignored by generated `.gitignore`).
+
 ### ☁️ Create a Pages project
 
 In Cloudflare Pages, connect the repository that contains your mdsite content and `mdsite.yml`.
 
 ### ⚙️ Build Configuration
 
-| Setting | Value |
-| :--- | :--- |
-| Framework preset | None |
-| Build command | `npx @life-and-dev/mdsite@latest generate` |
-| Build output directory | `.output/public` |
-| Root directory | Your content directory, or `/` if the repository root is the content directory |
+| Setting                | Value                                                                          |
+| :--------------------- | :----------------------------------------------------------------------------- |
+| Framework preset       | None                                                                           |
+| Build command          | `npx -y --prefer-online @life-and-dev/mdsite@latest generate`                  |
+| Build output directory | `.output/public`                                                               |
+| Root directory         | Your content directory, or `/` if the repository root is the content directory |
+| Build cache            | `Disabled`                                                                     |
+| Build watch paths      | `*`                                                                            |
+
+The build command uses:
+
+- `npx` to run the mdsite package, installing it if needed.
+- `-y` to accept the package installation prompt automatically.
+- `--prefer-online` to request freshness checks for cached data, even when npm would normally consider it fresh.
+- `@life-and-dev/mdsite@latest` to request the package version tagged `latest` in the npm registry.
+- `generate` to build the static site.
+
+This requests the latest published mdsite on each update, so builds can benefit from recent fixes and features instead of relying on stale cached metadata. Registry or network availability can affect resolution and builds.
 
 If `mdsite.yml` sets a different `paths.output`, set the **Build output directory** to `<paths.output>/public`.
+
 ## Troubleshooting
 
 ### ⚠️ `mdsite.yml` is missing
