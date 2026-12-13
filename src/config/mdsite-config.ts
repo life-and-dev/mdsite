@@ -74,6 +74,10 @@ export interface MdsiteConfig {
     name: string
   }
   themes: {
+    layout: {
+      'menu-width': number
+      'toc-width': number
+    }
     light: {
       colors: Record<string, string>
     }
@@ -112,12 +116,17 @@ interface RawMdsiteConfig {
   paths?: { ignore?: unknown, input?: unknown, build?: unknown, output?: unknown }
   site?: { canonical?: unknown, favicon?: unknown, name?: unknown }
   themes?: {
+    layout?: { 'menu-width'?: unknown, 'toc-width'?: unknown }
     light?: { colors?: Record<string, string> }
     dark?: { colors?: Record<string, string> }
   }
 }
 
 const configFileName = 'mdsite.yml'
+
+function normalizePanelWidth(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
 
 function normalizeIgnoreConfig(value: unknown, fallback: string | string[]): string | string[] {
   if (value === undefined) return fallback
@@ -214,6 +223,10 @@ async function normalizeMdsiteConfig(rawConfig: RawMdsiteConfig, contentDir: str
       name: typeof rawConfig.site?.name === 'string' && rawConfig.site.name.trim() ? rawConfig.site.name : fallbackConfig.site.name
     },
     themes: {
+      layout: {
+        'menu-width': normalizePanelWidth(rawConfig.themes?.layout?.['menu-width'], fallbackConfig.themes.layout['menu-width']),
+        'toc-width': normalizePanelWidth(rawConfig.themes?.layout?.['toc-width'], fallbackConfig.themes.layout['toc-width'])
+      },
       light: {
         colors: {
           ...fallbackConfig.themes.light.colors,

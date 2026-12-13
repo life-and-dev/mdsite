@@ -169,6 +169,22 @@ describe('mdsite config helpers', () => {
     expect(loaded.config.themes.light.colors.background).toBe('#f6f8fa')
     expect(loaded.config.themes.dark.colors.outline).toBe('#abcdef')
     expect(loaded.config.themes.dark.colors.primary).toBe('#58a6ff')
+    expect(loaded.config.themes.layout).toEqual({ 'menu-width': 320, 'toc-width': 320 })
+  })
+
+  it.each([
+    ['  menu-width: 256\n  toc-width: 384', { 'menu-width': 256, 'toc-width': 384 }],
+    ['  menu-width: 280', { 'menu-width': 280, 'toc-width': 320 }],
+    ['  menu-width: -1\n  toc-width: "400px"', { 'menu-width': 320, 'toc-width': 320 }],
+    ['  menu-width: 0\n  toc-width: .inf', { 'menu-width': 320, 'toc-width': 320 }]
+  ])('normalizes layout widths from %s', async (layoutYaml, expected) => {
+    const contentDir = await makeTempDir()
+    await writeFile(path.join(contentDir, 'mdsite.yml'), `themes:\n  layout:\n${layoutYaml.replace(/^/gm, '  ')}\n`)
+
+    const loaded = await loadMdsiteConfig(contentDir)
+
+    expect(loaded.config.themes.layout).toEqual(expected)
+    expect(serializeMdsiteConfig(loaded.config)).toContain(`menu-width: ${expected['menu-width']}`)
   })
 
   it('loadMdsiteConfig reads features.footer: as a flat string array', async () => {
@@ -293,7 +309,7 @@ describe('mdsite config helpers', () => {
       menu: [],
       paths: { ignore: [], input: '', build: '.mdsite', output: 'public/site' },
       site: { canonical: '', favicon: '', name: 'Docs' },
-      themes: { light: { colors: {} }, dark: { colors: {} } }
+      themes: { layout: { 'menu-width': 320, 'toc-width': 320 }, light: { colors: {} }, dark: { colors: {} } }
     })).toBe(path.resolve(contentDir, 'public', 'site', 'public'))
   })
 })

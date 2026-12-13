@@ -8,6 +8,9 @@ Themes are defined under the `themes` property in `mdsite.yml`. You can define m
 
 ```yaml
 themes:
+  layout:
+    menu-width: 280
+    toc-width: 360
   light:
     colors:
       primary: '#0969da'
@@ -20,6 +23,8 @@ themes:
       # ... other colors
 ```
 
+`themes.layout.menu-width` sets the desktop left menu width, and `themes.layout.toc-width` sets the desktop right table of contents (TOC) width. Both default to `320` pixels. Set each to a positive finite number of pixels; invalid values fall back to the default. These settings do not change the mobile drawer.
+
 ## Color Formats (HEX Codes)
 
 Colors in the configuration are defined using **HEX codes** (e.g., **#<span style="color: red">09</span><span style="color: green">69</span><span style="color: blue">da</span>**). This is a standard way to represent colors in web development:
@@ -30,6 +35,7 @@ Colors in the configuration are defined using **HEX codes** (e.g., **#<span styl
 Each pair ranges from `00` (nothing) to `ff` (maximum intensity) in hexadecimal.
 
 ### Online Color Tools
+
 If you need help finding the right colors or generating these codes, here are some excellent free tools:
 - **[Google Color Picker](https://www.google.com/search?q=color+picker)**: A simple, quick tool built directly into Google Search.
 - **[Coolors.co](https://coolors.co/)**: An extremely fast palette generator for finding colors that look great together.
@@ -38,13 +44,14 @@ If you need help finding the right colors or generating these codes, here are so
 
 ## Dark Mode Detection
 
-The system automatically determines if a theme is "dark" or "light" based on its name. If the theme name is**"dark"**, it is treated as a dark theme. Otherwise, it defaults to light. 
+The system automatically determines if a theme is "dark" or "light" based on its name. If the theme name is**"dark"**, it is treated as a dark theme. Otherwise, it defaults to light.
 
 ## Color Tokens
 
 MD-Site uses a comprehensive set of color tokens to ensure consistent styling across the application.
 
 ### Core Colors
+
 - `primary`: Main brand color (links, primary buttons).
 - `secondary`: Secondary brand color.
 - `background`: Page background color.
@@ -52,6 +59,7 @@ MD-Site uses a comprehensive set of color tokens to ensure consistent styling ac
 - `error`, `warning`, `info`, `success`: Status colors for alerts and feedback.
 
 ### Navigation & Rail
+
 These colors are used by the sidebar navigation rail and the table of contents.
 - `surface-rail`: Background color of the sidebars.
 - `on-surface-rail`: Color for labels and non-interactive text in the sidebar.
@@ -60,12 +68,14 @@ These colors are used by the sidebar navigation rail and the table of contents.
 - `on-selected`: Text/icon color for the currently active item.
 
 ### App Bar & UI
+
 - `surface-appbar`: Background color for the top navigation bar and footer.
 - `on-surface-appbar`: Text/icon color for the app bar and footer.
 - `outline`: Standard border color.
 - `outline-bars`: Border color specifically for bars or dividers.
 
 ### "On" Colors
+
 Vuetify uses "on" colors to define the text color that should be used on top of a specific background.
 - `on-primary`: Text on primary backgrounds.
 - `on-background`: Main content text color.

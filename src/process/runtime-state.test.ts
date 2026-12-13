@@ -21,7 +21,7 @@ const config: MdsiteConfig = {
   menu: [],
   paths: { ignore: [], input: '', build: '.renderer', output: '.output' },
   site: { canonical: '', favicon: '', name: 'Docs' },
-  themes: { light: { colors: {} }, dark: { colors: {} } }
+  themes: { layout: { 'menu-width': 320, 'toc-width': 320 }, light: { colors: {} }, dark: { colors: {} } }
 }
 
 const tempDirs: string[] = []

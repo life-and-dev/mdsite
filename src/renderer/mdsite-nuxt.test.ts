@@ -48,6 +48,7 @@ const baseConfig = {
   paths: { ignore: [], input: '', build: '.renderer', output: '.output' },
   site: { canonical: '', favicon: '', name: 'Docs' },
   themes: {
+    layout: { 'menu-width': 256, 'toc-width': 384 },
     light: { colors: { primary: '#111111' } },
     dark: { colors: { primary: '#222222' } }
   }
@@ -79,6 +80,11 @@ describe('mdsite-nuxt renderer helpers', () => {
     expect(writeFileMock).toHaveBeenCalledWith(
       path.join(rendererDir, 'content.config.yml'),
       expect.stringContaining('siteName: Docs'),
+      'utf8'
+    )
+    expect(writeFileMock).toHaveBeenCalledWith(
+      path.join(rendererDir, 'content.config.yml'),
+      expect.stringContaining('menu-width: 256\n    toc-width: 384'),
       'utf8'
     )
     expect(writeFileMock).toHaveBeenCalledWith(

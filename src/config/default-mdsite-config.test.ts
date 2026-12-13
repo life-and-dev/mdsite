@@ -27,6 +27,7 @@ describe('createDefaultMdsiteConfig', () => {
         name: 'My Site'
       },
       themes: {
+        layout: { 'menu-width': 320, 'toc-width': 320 },
         light: {
           colors: expect.objectContaining({
             primary: '#0969da',

@@ -86,6 +86,10 @@ async function writeConfig(contentDir: string, overrides: DeepPartial<MdsiteConf
       name: overrides.site?.name ?? 'Workspace Docs'
     },
     themes: {
+      layout: {
+        'menu-width': overrides.themes?.layout?.['menu-width'] ?? 320,
+        'toc-width': overrides.themes?.layout?.['toc-width'] ?? 320
+      },
       light: { colors: (overrides.themes?.light?.colors ?? {}) as Record<string, string> },
       dark: { colors: (overrides.themes?.dark?.colors ?? {}) as Record<string, string> }
     }

@@ -92,6 +92,10 @@ export function createDefaultMdsiteConfig(
       name: siteName
     },
     themes: {
+      layout: {
+        'menu-width': 320,
+        'toc-width': 320
+      },
       light: {
         colors: defaultLightColors
       },
