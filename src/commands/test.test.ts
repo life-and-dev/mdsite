@@ -29,6 +29,17 @@ vi.mock('../validation/local.js', () => ({ collectLocalValidation: vi.fn() }))
 
 const localMock = vi.mocked(collectLocalValidation)
 const externalMock = vi.mocked(validateExternalLinks)
+const localContext = {
+  sourceContents: new Map<string, string>(),
+  configDir: '/content',
+  buildDir: '/content/.mdsite',
+  outputDir: '/content/.output'
+}
+const externalOptions = {
+  onOutcome: expect.any(Function),
+  getCachedStatus: expect.any(Function),
+  cacheSuccess: expect.any(Function)
+}
 
 describe('testCommand', () => {
   const originalExitCode = process.exitCode
@@ -48,6 +59,109 @@ describe('testCommand', () => {
     process.exitCode = originalExitCode
   })
 
+  it('streams dots only when each file finishes successfully, before reporting diagnostics', async () => {
+    const events: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      events.push(`write:${String(chunk)}`)
+      return true
+    })
+    vi.mocked(console.log).mockImplementation((message: unknown) => { events.push(`log:${String(message)}`) })
+    vi.mocked(console.warn).mockImplementation((message: unknown) => { events.push(`warn:${String(message)}`) })
+    vi.mocked(console.error).mockImplementation((message: unknown) => { events.push(`error:${String(message)}`) })
+
+    const links = [
+      { source: 'remote.md', line: 2, destination: 'https://example.com/one' },
+      { source: 'remote.md', line: 3, destination: 'https://example.com/two' },
+      { source: 'failed.md', line: 2, destination: 'https://example.com/fail' },
+      { source: 'skipped.md', line: 2, destination: 'https://example.com/skipped' }
+    ]
+    localMock.mockImplementation(async (_dir, onFileChecked) => {
+      onFileChecked?.('clean.md', false, 0)
+      expect(events).toEqual(['write:.'])
+      onFileChecked?.('warning.md', false, 0)
+      onFileChecked?.('local-error.md', true, 0)
+      onFileChecked?.('remote.md', false, 2)
+      onFileChecked?.('failed.md', false, 1)
+      onFileChecked?.('skipped.md', false, 1)
+      expect(events).toEqual(['write:.', 'write:.'])
+      return {
+        ...localContext,
+        diagnostics: [
+          { level: 'error', source: 'local-error.md', line: 2, destination: 'missing.md', message: 'Missing.' },
+          { level: 'warning', source: 'warning.md', line: 2, destination: 'draft.md', message: 'Draft.' }
+        ],
+        internalSuccessCount: 2,
+        checkedFiles: 6,
+        externalLinks: links
+      }
+    })
+    externalMock.mockImplementation(async (_urls, options) => {
+      const outcomes = [
+        { url: links[0].destination, kind: 'ok' as const, status: 200 },
+        { url: links[1].destination, kind: 'ok' as const, status: 200 },
+        { url: links[2].destination, kind: 'http-error' as const, status: 404, message: 'HTTP 404' },
+        { url: links[3].destination, kind: 'skipped' as const }
+      ]
+      options?.onOutcome?.(outcomes[0], 0)
+      expect(events).toEqual(['write:.', 'write:.'])
+      options?.onOutcome?.(outcomes[1], 1)
+      expect(events).toEqual(['write:.', 'write:.', 'write:.'])
+      options?.onOutcome?.(outcomes[2], 2)
+      options?.onOutcome?.(outcomes[3], 3)
+      expect(events).toEqual(['write:.', 'write:.', 'write:.'])
+      return { outcomes, connectivityError: 'offline' }
+    })
+
+    await testCommand('/content')
+
+    expect(events).toEqual([
+      'write:.', 'write:.', 'write:.', 'write:\n',
+      'error:❌ local-error.md:2: missing.md: Missing.',
+      'warn:⚠️ warning.md:2: draft.md: Draft.',
+      'error:❌ failed.md:2: https://example.com/fail: HTTP 404',
+      'error:❌ skipped.md:2: https://example.com/skipped: offline',
+      'log:Successful links: 4; checked files: 6.'
+    ])
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('suppresses a locally failed file dot even when its external link succeeds', async () => {
+    const events: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      events.push(`write:${String(chunk)}`)
+      return true
+    })
+    vi.mocked(console.log).mockImplementation((message: unknown) => { events.push(`log:${String(message)}`) })
+    vi.mocked(console.error).mockImplementation((message: unknown) => { events.push(`error:${String(message)}`) })
+    const url = 'https://example.com/ok'
+    localMock.mockImplementation(async (_dir, onFileChecked) => {
+      onFileChecked?.('clean.md', false, 0)
+      onFileChecked?.('broken.md', true, 1)
+      return {
+        ...localContext,
+        diagnostics: [{ level: 'error', source: 'broken.md', line: 2, destination: 'missing.md', message: 'Missing.' }],
+        internalSuccessCount: 0,
+        checkedFiles: 2,
+        externalLinks: [{ source: 'broken.md', line: 3, destination: url }]
+      }
+    })
+    externalMock.mockImplementation(async (_urls, options) => {
+      const outcome = { url, kind: 'ok' as const, status: 200 }
+      options?.onOutcome?.(outcome, 0)
+      return { outcomes: [outcome] }
+    })
+
+    await testCommand('/content')
+
+    expect(events).toEqual([
+      'write:.', 'write:\n',
+      'error:❌ broken.md:2: missing.md: Missing.',
+      'log:Successful links: 1; checked files: 2.'
+    ])
+    expect(console.warn).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(1)
+  })
+
   it('does not read or count homepage aliases pointing to a draft', async (context) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'mdsite-draft-alias-'))
     try {
@@ -61,7 +175,7 @@ describe('testCommand', () => {
         await symlink(draft, readme, 'file')
         await symlink(draft, index, 'file')
       } catch (error) {
-        if (['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        if (['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
           context.skip()
           return
         }
@@ -76,7 +190,7 @@ describe('testCommand', () => {
       await testCommand(dir)
 
       expect(guardedReads.attempts).toEqual([])
-      expect(externalMock).toHaveBeenCalledWith([])
+      expect(externalMock).toHaveBeenCalledWith([], externalOptions)
       expect(console.log).toHaveBeenCalledWith('Successful links: 0; checked files: 1.')
       expect(console.error).not.toHaveBeenCalled()
       expect(console.warn).not.toHaveBeenCalled()
@@ -89,6 +203,7 @@ describe('testCommand', () => {
   it('reports combined successful link and file counts without per-link output', async () => {
     const url = 'https://example.com/ok'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 3,
       checkedFiles: 2,
@@ -103,8 +218,8 @@ describe('testCommand', () => {
 
     await testCommand('/content')
 
-    expect(localMock).toHaveBeenCalledWith('/content')
-    expect(externalMock).toHaveBeenCalledWith([url, url])
+    expect(localMock).toHaveBeenCalledWith('/content', expect.any(Function))
+    expect(externalMock).toHaveBeenCalledWith([url, url], externalOptions)
     expect(console.log).toHaveBeenCalledTimes(1)
     expect(console.log).toHaveBeenCalledWith('Successful links: 5; checked files: 2.')
     expect(console.warn).not.toHaveBeenCalled()
@@ -116,6 +231,7 @@ describe('testCommand', () => {
     const http = 'https://example.com/missing'
     const network = 'https://example.com/offline'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 1,
       checkedFiles: 2,
@@ -137,7 +253,7 @@ describe('testCommand', () => {
 
     await testCommand('/content')
 
-    expect(externalMock).toHaveBeenCalledWith([http, network, http, network])
+    expect(externalMock).toHaveBeenCalledWith([http, network, http, network], externalOptions)
     expect(vi.mocked(console.error).mock.calls).toEqual([
       [`❌ index.md:2: ${http}: HTTP 404`],
       [`❌ index.md:5: ${network}: connection refused`],
@@ -153,6 +269,7 @@ describe('testCommand', () => {
     const network = 'https://example.com/offline?query=x.y+z'
     const probe = 'http://connectivitycheck.gstatic.com/generate_204'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 2,
       checkedFiles: 2,
@@ -172,7 +289,7 @@ describe('testCommand', () => {
 
     await testCommand('/content')
 
-    expect(externalMock).toHaveBeenCalledWith([http, http, network])
+    expect(externalMock).toHaveBeenCalledWith([http, http, network], externalOptions)
     const errors = vi.mocked(console.error).mock.calls.map(([message]) => String(message))
     expect(errors).toEqual([
       `❌ index.md:3: ${http}: HTTP 403; redirect from this URL`,
@@ -191,6 +308,7 @@ describe('testCommand', () => {
     const url = 'https://example.com/resource'
     const extended = [`${url}/child`, `${url}?variant=1`, `${url}#section`]
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 0,
       checkedFiles: 1,
@@ -233,6 +351,7 @@ describe('testCommand', () => {
   ])('formats external message "%s" as "%s"', async (message, expected) => {
     const url = 'https://example.com/resource'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 0,
       checkedFiles: 1,
@@ -254,6 +373,7 @@ describe('testCommand', () => {
   it('preserves failure context when a target URL with a query ends before a space', async () => {
     const url = 'https://x.test/a?x=1'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 0,
       checkedFiles: 1,
@@ -278,6 +398,7 @@ describe('testCommand', () => {
     const first = 'https://example.com/first'
     const second = 'https://example.com/second'
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [],
       internalSuccessCount: 0,
       checkedFiles: 1,
@@ -305,8 +426,49 @@ describe('testCommand', () => {
     expect(process.exitCode).toBe(1)
   })
 
+  it('prints progress, warning, and summary in order for warning-only validation', async () => {
+    const events: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      events.push(`write:${String(chunk)}`)
+      return true
+    })
+    vi.mocked(console.warn).mockImplementation((message: unknown) => { events.push(`warn:${String(message)}`) })
+    vi.mocked(console.log).mockImplementation((message: unknown) => { events.push(`log:${String(message)}`) })
+    vi.mocked(console.error).mockImplementation((message: unknown) => { events.push(`error:${String(message)}`) })
+    localMock.mockImplementation(async (_dir, onFileChecked) => {
+      onFileChecked?.('index.md', false, 0)
+      return {
+        ...localContext,
+        diagnostics: [{
+          level: 'warning',
+          source: 'index.md',
+          line: 4,
+          destination: 'guide.md',
+          message: 'Target exists only as a draft.'
+        }],
+        internalSuccessCount: 0,
+        checkedFiles: 1,
+        externalLinks: []
+      }
+    })
+    externalMock.mockResolvedValue({ outcomes: [] })
+    const exitCode = process.exitCode
+
+    await testCommand('/content')
+
+    expect(events).toEqual([
+      'write:.',
+      'write:\n',
+      'warn:⚠️ index.md:4: guide.md: Target exists only as a draft.',
+      'log:Successful links: 0; checked files: 1.'
+    ])
+    expect(console.error).not.toHaveBeenCalled()
+    expect(process.exitCode).toBe(exitCode)
+  })
+
   it('prints local warnings without changing a zero exit code', async () => {
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [{
         level: 'warning',
         source: 'index.md',
@@ -331,6 +493,7 @@ describe('testCommand', () => {
 
   it('prints local errors and exits nonzero', async () => {
     localMock.mockResolvedValue({
+      ...localContext,
       diagnostics: [{
         level: 'error',
         source: 'index.md',

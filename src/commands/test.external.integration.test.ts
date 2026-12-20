@@ -20,6 +20,13 @@ async function fixture(file: string, content: string): Promise<void> {
   await writeFile(target, content, 'utf8')
 }
 
+function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (reason: Error) => void } {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
 describe('mdsite test external links integration', () => {
   beforeEach(async () => {
     directory = await mkdtemp(path.join(os.tmpdir(), 'mdsite-external-test-'))
@@ -135,6 +142,168 @@ describe('mdsite test external links integration', () => {
     expect(errors[0].split('https://example.test/offline')).toHaveLength(2)
     expect(logs).toEqual(['Successful links: 1; checked files: 1.'])
     expect(warnings).toEqual([])
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('streams dots only after each file completes, including cached links and warnings', async () => {
+    const shared = deferred<Response>()
+    const sharedStarted = deferred<void>()
+    const slow = deferred<Response>()
+    const slowStarted = deferred<void>()
+    const output: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk): boolean => { output.push(String(chunk)); return true })
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { output.push(`log:${args.join(' ')}`) })
+    vi.mocked(console.warn).mockImplementation((...args: unknown[]) => { output.push(`warn:${args.join(' ')}`) })
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { output.push(`error:${args.join(' ')}`) })
+    vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+      const url = String(input)
+      if (url === 'https://example.test/shared') {
+        sharedStarted.resolve()
+        return shared.promise
+      }
+      if (url === 'https://example.test/slow') {
+        slowStarted.resolve()
+        return slow.promise
+      }
+      unexpectedRequests.push(url)
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    await fixture('a.md', '# A\n[One](https://example.test/shared)\n[Again](https://example.test/shared)\n')
+    await fixture('b.md', '# B\n[Shared](https://example.test/shared)\n[Slow](https://example.test/slow)\n')
+    await fixture('c.md', '# C\n[Draft](unpublished.md)\n')
+    await fixture('d.md', '# D\n[Missing](missing.md)\n')
+    await fixture('e.md', '# E\n')
+    await fixture('unpublished.draft.md', '# Unpublished\n')
+
+    const pending = testCommand(directory)
+    await sharedStarted.promise
+    expect(output).toEqual(['.', '.'])
+    shared.resolve(new Response(null, { status: 200 }))
+    await slowStarted.promise
+    expect(output).toEqual(['.', '.', '.'])
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      'https://example.test/shared', 'https://example.test/slow'
+    ])
+    slow.resolve(new Response(null, { status: 204 }))
+    await pending
+
+    expect(output.slice(0, 5)).toEqual(['.', '.', '.', '.', '\n'])
+    expect(output.filter((entry) => entry === '.')).toHaveLength(4)
+    expect(output.some((entry) => entry.startsWith('warn:⚠️ c.md:'))).toBe(true)
+    expect(output.some((entry) => entry.startsWith('error:❌ d.md:'))).toBe(true)
+    expect(output.at(-1)).toBe('log:Successful links: 4; checked files: 5.')
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('does not print dots for failed or connectivity-skipped files', async () => {
+    const probe = deferred<Response>()
+    const probeStarted = deferred<void>()
+    const output: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk): boolean => { output.push(String(chunk)); return true })
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { output.push(`log:${args.join(' ')}`) })
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { output.push(`error:${args.join(' ')}`) })
+    vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+      const url = String(input)
+      if (url === 'https://example.test/ok') return new Response(null, { status: 200 })
+      if (url === 'https://example.test/offline') throw new Error('target offline')
+      if (url === 'http://connectivitycheck.gstatic.com/generate_204') {
+        probeStarted.resolve()
+        return probe.promise
+      }
+      unexpectedRequests.push(url)
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    await fixture('a.md', '# A\n[OK](https://example.test/ok)\n')
+    await fixture('b.md', '# B\n[Offline](https://example.test/offline)\n')
+    await fixture('c.md', '# C\n[Cached](https://example.test/ok)\n')
+    await fixture('d.md', '# D\n[Later](https://example.test/later)\n')
+
+    const pending = testCommand(directory)
+    await probeStarted.promise
+    expect(output).toEqual(['.'])
+    probe.reject(new Error('probe offline'))
+    await pending
+
+    expect(output[0]).toBe('.')
+    expect(output[1]).toBe('\n')
+    expect(output[2]).toContain('error:❌ b.md:2:')
+    expect(output[3]).toBe('log:Successful links: 1; checked files: 4.')
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(3)
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('preserves a completed dot before an outage diagnostic without blank lines', async () => {
+    const probe = deferred<Response>()
+    const probeStarted = deferred<void>()
+    const output: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk): boolean => { output.push(String(chunk)); return true })
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { output.push(`${args.join(' ')}\n`) })
+    vi.mocked(console.warn).mockImplementation((...args: unknown[]) => { output.push(`${args.join(' ')}\n`) })
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { output.push(`${args.join(' ')}\n`) })
+    vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+      const url = String(input)
+      if (url === 'https://example.test/ok') return new Response(null, { status: 200 })
+      if (url === 'https://example.test/offline') throw new Error('target offline')
+      if (url === 'http://connectivitycheck.gstatic.com/generate_204') {
+        probeStarted.resolve()
+        return probe.promise
+      }
+      unexpectedRequests.push(url)
+      throw new Error(`Unexpected fetch: ${url}`)
+    })
+    await fixture('a.md', '# A\n[OK](https://example.test/ok)\n')
+    await fixture('b.md', '# B\n[Offline](https://example.test/offline)\n')
+    await fixture('c.md', '# C\n[Later](https://example.test/later)\n')
+    await fixture('d.md', '# D\n[Cached](https://example.test/ok)\n')
+
+    const pending = testCommand(directory)
+    await probeStarted.promise
+    expect(output.join('')).toBe('.')
+    probe.reject(new Error('probe offline'))
+    await pending
+
+    expect(output.join('')).toBe(
+      '.\n❌ b.md:2: https://example.test/offline: Request to this URL failed: target offline; connectivity probe http://connectivitycheck.gstatic.com/generate_204 also failed: probe offline\n'
+      + 'Successful links: 1; checked files: 4.\n'
+    )
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      'https://example.test/ok',
+      'https://example.test/offline',
+      'http://connectivitycheck.gstatic.com/generate_204'
+    ])
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('keeps HTTP-failed files dotless while successful files finish', async () => {
+    const slow = deferred<Response>()
+    const started = deferred<void>()
+    const output: string[] = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk): boolean => { output.push(String(chunk)); return true })
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { output.push(`log:${args.join(' ')}`) })
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { output.push(`error:${args.join(' ')}`) })
+    vi.mocked(fetch).mockImplementation(async (input): Promise<Response> => {
+      if (String(input) === 'https://example.test/missing') return new Response(null, { status: 404 })
+      if (String(input) === 'https://example.test/slow') {
+        started.resolve()
+        return slow.promise
+      }
+      unexpectedRequests.push(String(input))
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
+    await fixture('a.md', '# A\n[Missing](https://example.test/missing)\n[Slow](https://example.test/slow)\n')
+    await fixture('b.md', '# B\n[Missing](https://example.test/missing)\n')
+    await fixture('c.md', '# C\n[Slow](https://example.test/slow)\n')
+
+    const pending = testCommand(directory)
+    await started.promise
+    expect(output).toEqual([])
+    slow.resolve(new Response(null, { status: 200 }))
+    await pending
+
+    expect(output.slice(0, 2)).toEqual(['.', '\n'])
+    expect(output.filter((entry) => entry.startsWith('error:❌'))).toHaveLength(2)
+    expect(output.at(-1)).toBe('log:Successful links: 2; checked files: 3.')
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2)
     expect(process.exitCode).toBe(1)
   })
 })

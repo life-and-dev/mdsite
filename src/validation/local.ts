@@ -8,6 +8,7 @@ import { unified } from 'unified'
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parse, parseDocument } from 'yaml'
 import type { Document, Node, YAMLSeq } from 'yaml'
 
+import { createDefaultMdsiteConfig } from '../config/default-mdsite-config.js'
 import type { FooterItem } from '../config/mdsite-config.js'
 
 export interface LocalLink {
@@ -26,6 +27,10 @@ export interface LocalValidationResult {
   internalSuccessCount: number
   checkedFiles: number
   externalLinks: LocalLink[]
+  sourceContents: Map<string, string>
+  configDir: string
+  buildDir: string
+  outputDir: string
 }
 
 interface MarkdownNode {
@@ -41,6 +46,7 @@ interface MenuDocument {
   lines: LineCounter
   sequence: YAMLSeq
   file: string
+  text: string
   aliasLocation?: Node
 }
 
@@ -70,7 +76,7 @@ function normalizeIgnorePattern(pattern: string): string {
   return normalized.replace(/^\.\//, '')
 }
 
-async function loadValidationConfig(configDir: string): Promise<{ configPath: string, contentDir: string, ignore: string[] }> {
+async function loadValidationConfig(configDir: string): Promise<{ configPath: string, configText: string, contentDir: string, buildDir: string, outputDir: string, ignore: string[] }> {
   const configPath = path.join(configDir, 'mdsite.yml')
   let text: string
   try {
@@ -83,7 +89,7 @@ async function loadValidationConfig(configDir: string): Promise<{ configPath: st
   }
   const parsed: unknown = parse(text) ?? {}
   const paths = parsed && typeof parsed === 'object' ? (parsed as { paths?: unknown }).paths : undefined
-  const settings = paths && typeof paths === 'object' ? paths as { input?: unknown, ignore?: unknown } : {}
+  const settings = paths && typeof paths === 'object' ? paths as { input?: unknown, ignore?: unknown, build?: unknown, output?: unknown } : {}
   const rawInput = settings.input
   const input = typeof rawInput === 'string'
     ? rawInput.trim()
@@ -95,9 +101,13 @@ async function loadValidationConfig(configDir: string): Promise<{ configPath: st
     throw new Error('paths.ignore must be a string or an array of strings.')
   }
   const patterns: string[] = typeof rawIgnore === 'string' ? [rawIgnore] : rawIgnore as string[]
+  const defaults = createDefaultMdsiteConfig('', []).paths
   return {
     configPath,
+    configText: text,
     contentDir: input ? path.resolve(configDir, input) : configDir,
+    buildDir: path.resolve(configDir, typeof settings.build === 'string' ? settings.build : defaults.build),
+    outputDir: path.resolve(configDir, typeof settings.output === 'string' ? settings.output : defaults.output),
     ignore: patterns.map(normalizeIgnorePattern)
   }
 }
@@ -217,6 +227,7 @@ async function inspectMarkdown(file: string, root: string, configDir: string, ro
   const source = relativeSource(configDir, path.join(root, file))
   try {
     const text = await readNonDraft(path.join(root, file))
+    result.sourceContents.set(source, text)
     const tree = unified().use(remarkParse).use(remarkFrontmatter).parse(text) as MarkdownNode
     const definitions = new Map<string, string>()
     walkMarkdown(tree, node => {
@@ -252,7 +263,7 @@ function resolveNode(node: Node | null | undefined, document: Document): Node | 
   }
 }
 
-async function loadMenu(configPath: string, contentDir: string): Promise<MenuDocument | undefined> {
+async function loadMenu(configPath: string, configText: string, contentDir: string): Promise<MenuDocument | undefined> {
   const candidates = [
     { file: configPath, legacy: false },
     { file: path.join(contentDir, 'mdsite.yml'), legacy: false },
@@ -263,12 +274,13 @@ async function loadMenu(configPath: string, contentDir: string): Promise<MenuDoc
   for (const candidate of candidates) {
     try {
       const lines = new LineCounter()
-      const document = parseDocument(await readNonDraft(candidate.file), { lineCounter: lines })
+      const text = path.resolve(candidate.file) === path.resolve(configPath) ? configText : await readNonDraft(candidate.file)
+      const document = parseDocument(text, { lineCounter: lines })
       if (document.errors.length) continue
       const node = candidate.legacy ? document.contents : isMap(document.contents) ? document.contents.get('menu', true) : undefined
       const sequence = resolveNode(node, document)
       if (isSeq(sequence) && sequence.items.length) {
-        return { document, lines, sequence, file: candidate.file, aliasLocation: isAlias(node) ? node : undefined }
+        return { document, lines, sequence, file: candidate.file, text, aliasLocation: isAlias(node) ? node : undefined }
       }
     } catch {
       continue
@@ -288,10 +300,10 @@ function footerExclusions(footer: FooterItem[]): Set<string> {
   return excluded
 }
 
-async function loadFooter(configPath: string, contentDir: string): Promise<FooterItem[]> {
+async function loadFooter(configPath: string, configText: string, contentDir: string): Promise<FooterItem[]> {
   for (const file of [configPath, path.join(contentDir, '..', 'mdsite.yml'), path.join(contentDir, 'mdsite.yml')]) {
     try {
-      const document = parseDocument(await readNonDraft(file))
+      const document = parseDocument(path.resolve(file) === path.resolve(configPath) ? configText : await readNonDraft(file))
       if (document.errors.length) continue
       const value: unknown = document.toJS()
       if (!value || typeof value !== 'object') continue
@@ -317,6 +329,7 @@ function inspectMenu(menu: MenuDocument, configDir: string, footer: FooterItem[]
   const excluded = footerExclusions(footer)
   const matcher = ignore().add(typeof patterns === 'string' ? [patterns] : patterns)
   const source = relativeSource(configDir, menu.file)
+  result.sourceContents.set(source, menu.text)
   const ancestors = new Set<YAMLSeq>()
   function visitLink(destination: string, node: Node, context: string, children?: YAMLSeq, childLocation?: Node): void {
     const line = menu.lines.linePos(node.range?.[0] ?? 0).line
@@ -361,9 +374,13 @@ function inspectMenu(menu: MenuDocument, configDir: string, footer: FooterItem[]
   visitSequence(menu.sequence, '/', menu.aliasLocation)
 }
 
-export async function collectLocalValidation(configDir: string): Promise<LocalValidationResult> {
-  const { contentDir, configPath, ignore: patterns } = await loadValidationConfig(configDir)
-  const result: LocalValidationResult = { diagnostics: [], internalSuccessCount: 0, checkedFiles: 0, externalLinks: [] }
+export async function collectLocalValidation(
+  configDir: string,
+  onFileChecked?: (source: string, hasErrors: boolean, externalLinkCount: number) => void
+): Promise<LocalValidationResult> {
+  const { contentDir, configPath, configText, buildDir, outputDir, ignore: patterns } = await loadValidationConfig(configDir)
+  const sourceContents = new Map<string, string>([[relativeSource(configDir, configPath), configText]])
+  const result: LocalValidationResult = { diagnostics: [], internalSuccessCount: 0, checkedFiles: 0, externalLinks: [], sourceContents, configDir: path.resolve(configDir), buildDir, outputDir }
   const files = await collectFiles(contentDir, patterns, result, configDir)
   const published = files.filter(file => !file.endsWith('.draft.md'))
   const routes = selectRouteSources(published)
@@ -374,8 +391,25 @@ export async function collectLocalValidation(configDir: string): Promise<LocalVa
     drafts.all.add(exact)
     drafts.all.add(sourceFileToRoute(file.replace(/\.draft\.md$/, '.md')))
   }
-  for (const file of published) await inspectMarkdown(file, contentDir, configDir, routes, drafts, result)
-  const menu = await loadMenu(configPath, contentDir)
-  if (menu) inspectMenu(menu, configDir, await loadFooter(configPath, contentDir), routes, drafts, patterns, result)
+  const menu = await loadMenu(configPath, configText, contentDir)
+  const menuResult: LocalValidationResult = { diagnostics: [], internalSuccessCount: 0, checkedFiles: 0, externalLinks: [], sourceContents, configDir: result.configDir, buildDir, outputDir }
+  if (menu) inspectMenu(menu, configDir, await loadFooter(configPath, configText, contentDir), routes, drafts, patterns, menuResult)
+  for (const file of published) {
+    const source = relativeSource(configDir, path.join(contentDir, file))
+    const checkedFiles = result.checkedFiles
+    const diagnosticStart = result.diagnostics.length
+    const linkStart = result.externalLinks.length
+    await inspectMarkdown(file, contentDir, configDir, routes, drafts, result)
+    if (result.checkedFiles !== checkedFiles) {
+      const hasErrors = result.diagnostics.slice(diagnosticStart).some(diagnostic => diagnostic.level === 'error')
+        || menuResult.diagnostics.some(diagnostic => diagnostic.source === source && diagnostic.level === 'error')
+      const externalLinkCount = result.externalLinks.length - linkStart
+        + menuResult.externalLinks.filter(link => link.source === source).length
+      onFileChecked?.(source, hasErrors, externalLinkCount)
+    }
+  }
+  result.diagnostics.push(...menuResult.diagnostics)
+  result.internalSuccessCount += menuResult.internalSuccessCount
+  result.externalLinks.push(...menuResult.externalLinks)
   return result
 }

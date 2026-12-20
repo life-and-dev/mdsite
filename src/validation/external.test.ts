@@ -1,10 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { validateExternalLinks } from './external.js'
+import { validateExternalLinks, type ExternalLinkOutcome } from './external.js'
 
 const probeUrl = 'http://connectivitycheck.gstatic.com/generate_204'
 
 function response(status: number, cancel = vi.fn().mockResolvedValue(undefined)): Response {
   return { status, body: { cancel } } as unknown as Response
+}
+
+function deferred<T>(): { promise: Promise<T>, resolve: (value: T) => void, reject: (reason: Error) => void } {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 
 describe('validateExternalLinks', () => {
@@ -51,6 +58,67 @@ describe('validateExternalLinks', () => {
       { url: missing, kind: 'http-error', status: 404, message: `HTTP 404 for ${missing}` }
     ])
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([ok, missing, distinct])
+  })
+
+  it('streams ordered outcomes, including cache hits, before a later request resolves', async () => {
+    const ok = 'https://example.com/ok'
+    const missing = 'https://example.com/missing'
+    const slow = 'https://example.com/slow'
+    const gate = deferred<Response>()
+    const started = deferred<void>()
+    const events: Array<[ExternalLinkOutcome, number]> = []
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(response(200))
+      .mockResolvedValueOnce(response(404))
+      .mockImplementationOnce(() => { started.resolve(); return gate.promise })
+
+    const pending = validateExternalLinks([ok, missing, ok, missing, slow], {
+      fetch,
+      onOutcome: (outcome, index): void => { events.push([outcome, index]) }
+    })
+    await started.promise
+    expect(events).toEqual([
+      [{ url: ok, kind: 'ok', status: 200 }, 0],
+      [{ url: missing, kind: 'http-error', status: 404, message: `HTTP 404 for ${missing}` }, 1],
+      [{ url: ok, kind: 'ok', status: 200 }, 2],
+      [{ url: missing, kind: 'http-error', status: 404, message: `HTTP 404 for ${missing}` }, 3]
+    ])
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([ok, missing, slow])
+    gate.resolve(response(204))
+    const result = await pending
+    expect(events[4]).toEqual([{ url: slow, kind: 'ok', status: 204 }, 4])
+    expect(result.outcomes).toEqual(events.map(([outcome]) => outcome))
+  })
+
+  it('streams skipped outcomes only after the connectivity probe fails', async () => {
+    const ok = 'https://example.com/ok'
+    const failed = 'https://example.com/failed'
+    const later = 'https://example.com/later'
+    const probe = deferred<Response>()
+    const started = deferred<void>()
+    const events: Array<[ExternalLinkOutcome, number]> = []
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(response(200))
+      .mockRejectedValueOnce(new Error('target down'))
+      .mockImplementationOnce(() => { started.resolve(); return probe.promise })
+
+    const pending = validateExternalLinks([ok, failed, ok, later], {
+      fetch,
+      onOutcome: (outcome, index): void => { events.push([outcome, index]) }
+    })
+    await started.promise
+    expect(events).toEqual([[{ url: ok, kind: 'ok', status: 200 }, 0]])
+    probe.reject(new Error('probe down'))
+    const result = await pending
+    expect(events).toEqual([
+      [{ url: ok, kind: 'ok', status: 200 }, 0],
+      [{ url: failed, kind: 'skipped' }, 1],
+      [{ url: ok, kind: 'skipped' }, 2],
+      [{ url: later, kind: 'skipped' }, 3]
+    ])
+    expect(result.outcomes).toEqual(events.map(([outcome]) => outcome))
+    expect(result.connectivityError).toContain('probe down')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([ok, failed, probeUrl])
   })
 
   it.each([204, 503])('treats probe status %i as online and caches target network errors', async (status) => {

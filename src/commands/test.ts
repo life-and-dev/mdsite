@@ -1,4 +1,6 @@
 import { validateExternalLinks } from '../validation/external.js'
+import { createExternalLinkCache } from '../validation/external-cache.js'
+import type { ExternalLinkCache } from '../validation/external-cache.js'
 import { collectLocalValidation } from '../validation/local.js'
 
 function formatExternalMessage(destination: string, message: string): string {
@@ -27,13 +29,67 @@ function formatExternalMessage(destination: string, message: string): string {
 }
 
 export async function testCommand(contentDir: string): Promise<void> {
-  const local = await collectLocalValidation(contentDir)
-  const external = await validateExternalLinks(local.externalLinks.map((link) => link.destination))
+  const files = new Map<string, { remaining: number, failed: boolean }>()
+  let dotsOnLine = false
+  function printDot(): void {
+    process.stdout.write('.')
+    dotsOnLine = true
+  }
+  function finishDots(): void {
+    if (dotsOnLine) {
+      process.stdout.write('\n')
+      dotsOnLine = false
+    }
+  }
+  const local = await collectLocalValidation(contentDir, (source, hasErrors, externalLinkCount): void => {
+    files.set(source, { remaining: externalLinkCount, failed: hasErrors })
+    if (!hasErrors && externalLinkCount === 0) printDot()
+  })
+  let cache: ExternalLinkCache | undefined
+  try {
+    cache = createExternalLinkCache({
+      configDir: local.configDir,
+      buildDir: local.buildDir,
+      outputDir: local.outputDir
+    })
+  } catch {
+    // Cache failures must not affect validation.
+  }
+  const external = await validateExternalLinks(local.externalLinks.map((link) => link.destination), {
+    getCachedStatus: (url, index): number | undefined => {
+      const source = local.externalLinks[index]?.source
+      const content = source === undefined ? undefined : local.sourceContents.get(source)
+      if (source === undefined || content === undefined) return undefined
+      try {
+        return cache?.get(source, content, url)
+      } catch {
+        return undefined
+      }
+    },
+    cacheSuccess: (url, index, status): void => {
+      const source = local.externalLinks[index]?.source
+      const content = source === undefined ? undefined : local.sourceContents.get(source)
+      if (source === undefined || content === undefined) return
+      try {
+        cache?.set(source, content, url, status)
+      } catch {
+        // Cache failures must not affect validation.
+      }
+    },
+    onOutcome: (outcome, index): void => {
+      const file = files.get(local.externalLinks[index].source)
+      if (!file) return
+      file.remaining--
+      if (outcome.kind !== 'ok') file.failed = true
+      if (file.remaining === 0 && !file.failed) printDot()
+    }
+  })
   let hasError = false
   let externalSuccessCount = 0
   let connectivityReported = false
 
   for (const diagnostic of local.diagnostics) {
+    finishDots()
     const message = `${diagnostic.level === 'error' ? '❌' : '⚠️'} ${diagnostic.source}:${diagnostic.line}: ${diagnostic.destination}: ${diagnostic.message}`
     if (diagnostic.level === 'error') {
       console.error(message)
@@ -48,9 +104,11 @@ export async function testCommand(contentDir: string): Promise<void> {
     if (outcome.kind === 'ok') {
       externalSuccessCount += 1
     } else if (outcome.kind === 'http-error' || outcome.kind === 'network-error') {
+      finishDots()
       console.error(`❌ ${link.source}:${link.line}: ${link.destination}: ${formatExternalMessage(link.destination, outcome.message)}`)
       hasError = true
     } else if (external.connectivityError !== undefined && !connectivityReported) {
+      finishDots()
       console.error(`❌ ${link.source}:${link.line}: ${link.destination}: ${formatExternalMessage(link.destination, external.connectivityError)}`)
       connectivityReported = true
     }
@@ -59,5 +117,6 @@ export async function testCommand(contentDir: string): Promise<void> {
   if (hasError || external.connectivityError !== undefined) {
     process.exitCode = 1
   }
+  finishDots()
   console.log(`Successful links: ${local.internalSuccessCount + externalSuccessCount}; checked files: ${local.checkedFiles}.`)
 }

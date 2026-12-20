@@ -5,6 +5,12 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const draftReads = vi.hoisted(() => [] as string[])
+const readControl = vi.hoisted(() => ({
+  blocked: '',
+  unread: '',
+  started: undefined as (() => void) | undefined,
+  release: undefined as Promise<void> | undefined
+}))
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
@@ -16,6 +22,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         draftReads.push(file)
         throw new Error('Draft content must not be read')
       }
+      if (file === readControl.unread) return Promise.reject(new Error('Read blocked'))
+      if (file === readControl.blocked && readControl.release) {
+        readControl.started?.()
+        return readControl.release.then(() => actual.readFile(...args)) as ReturnType<typeof actual.readFile>
+      }
       return actual.readFile(...args)
     }
   }
@@ -26,6 +37,7 @@ import { testCommand } from './test.js'
 let directory: string
 let previousExitCode: typeof process.exitCode
 let output: string[]
+let events: string[]
 
 async function fixture(file: string, content: string): Promise<void> {
   const target = path.join(directory, file)
@@ -45,17 +57,101 @@ describe('mdsite test integration', () => {
     process.exitCode = 0
     draftReads.length = 0
     output = []
-    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')) })
-    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')) })
-    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')) })
+    events = []
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      events.push(`write:${String(chunk)}`)
+      return true
+    })
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')); events.push(`log:${args.join(' ')}`) })
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')); events.push(`warn:${args.join(' ')}`) })
+    vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { output.push(args.join(' ')); events.push(`error:${args.join(' ')}`) })
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network disabled in test')))
   })
 
   afterEach(async () => {
     process.exitCode = previousExitCode
+    readControl.blocked = ''
+    readControl.unread = ''
+    readControl.started = undefined
+    readControl.release = undefined
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     await rm(directory, { recursive: true, force: true })
+  })
+
+  it('prints a completed file dot before a later Markdown read finishes', async () => {
+    await fixture('mdsite.yml', '{}\n')
+    await fixture('a.md', '# First\n')
+    await fixture('b.md', '# Second\n')
+    let release = (): void => {}
+    let started = (): void => {}
+    const readStarted = new Promise<void>(resolve => { started = resolve })
+    readControl.release = new Promise<void>(resolve => { release = resolve })
+    readControl.started = started
+    readControl.blocked = path.join(directory, 'b.md')
+
+    const validation = testCommand(directory)
+    try {
+      await readStarted
+      expect(events).toEqual(['write:.'])
+    } finally {
+      release()
+      await validation
+    }
+
+    expect(events).toEqual([
+      'write:.', 'write:.', 'write:\n',
+      'log:Successful links: 0; checked files: 2.'
+    ])
+    expect(process.exitCode).toBe(0)
+  })
+
+  it('excludes unread and draft files and separates dots from local errors', async () => {
+    await fixture('mdsite.yml', '{}\n')
+    await fixture('a.md', '# First\n')
+    await fixture('b.md', '# Second\n')
+    await fixture('broken.md', '# Broken\n[Missing](missing.md)\n')
+    await fixture('unread.md', '# Unread\n')
+    await fixture('secret.draft.md', '# Draft\n')
+    readControl.unread = path.join(directory, 'unread.md')
+
+    await validate()
+
+    expect(events).toEqual([
+      'write:.', 'write:.', 'write:\n',
+      'error:❌ broken.md:2: missing.md: Target does not match a published Markdown route.',
+      'error:❌ unread.md:1: : Cannot read or parse Markdown: Error: Read blocked',
+      'log:Successful links: 0; checked files: 3.'
+    ])
+    expect(draftReads).toEqual([])
+    expect(process.exitCode).toBe(1)
+  })
+
+  it('prints no progress or extra newline when no files are validated', async () => {
+    await fixture('mdsite.yml', '{}\n')
+    await fixture('secret.draft.md', '# Draft\n')
+
+    await validate()
+
+    expect(events).toEqual(['log:Successful links: 0; checked files: 0.'])
+    expect(draftReads).toEqual([])
+    expect(process.exitCode).toBe(0)
+  })
+
+  it('separates a warning from its validated file dot with exactly one newline', async () => {
+    await fixture('mdsite.yml', '{}\n')
+    await fixture('index.md', '# Home\n[Draft](unpublished.md)\n')
+    await fixture('unpublished.draft.md', '# Draft\n')
+
+    await validate()
+
+    expect(events).toEqual([
+      'write:.', 'write:\n',
+      'warn:⚠️ index.md:2: unpublished.md: Target exists only as a draft.',
+      'log:Successful links: 0; checked files: 1.'
+    ])
+    expect(draftReads).toEqual([])
+    expect(process.exitCode).toBe(0)
   })
 
   it('reports multiple local failures with source locations and a nonzero exit status', async () => {
@@ -64,6 +160,11 @@ describe('mdsite test integration', () => {
 
     const report = await validate()
 
+    expect(events).toEqual([
+      'error:❌ index.md:2: missing-one.md: Target does not match a published Markdown route.',
+      'error:❌ index.md:4: missing-two.md: Target does not match a published Markdown route.',
+      'log:Successful links: 0; checked files: 1.'
+    ])
     expect(report).toContain('❌ index.md:2: missing-one.md: Target does not match a published Markdown route.')
     expect(report).toContain('❌ index.md:4: missing-two.md: Target does not match a published Markdown route.')
     expect(report).toMatch(/index\.md[^\n]*\b2\b/i)
@@ -106,6 +207,13 @@ describe('mdsite test integration', () => {
 
     const report = await validate()
 
+    expect(events).toEqual([
+      'write:.', 'write:\n',
+      'warn:⚠️ index.md:2: unpublished.md: Target exists only as a draft.',
+      'warn:⚠️ index.md:3: unpublished.draft.md: Target exists only as a draft.',
+      'warn:⚠️ mdsite.yml:4: unpublished: Target exists only as a draft.',
+      'log:Successful links: 0; checked files: 1.'
+    ])
     expect(output).toHaveLength(4)
     expect(output).toContain('⚠️ index.md:2: unpublished.md: Target exists only as a draft.')
     expect(output).toContain('⚠️ index.md:3: unpublished.draft.md: Target exists only as a draft.')
@@ -127,6 +235,10 @@ describe('mdsite test integration', () => {
 
     const report = await validate()
 
+    expect(events).toEqual([
+      'write:.', 'write:.', 'write:\n',
+      'log:Successful links: 3; checked files: 2.'
+    ])
     expect(draftReads).toEqual([])
     expect(report).not.toContain('draft-only-missing')
     expect(report).not.toContain('published.md')

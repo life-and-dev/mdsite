@@ -1,6 +1,9 @@
 export interface ExternalValidationOptions {
   timeoutMs?: number
   fetch?: typeof globalThis.fetch
+  onOutcome?: (outcome: ExternalLinkOutcome, index: number) => void
+  getCachedStatus?: (url: string, index: number) => number | undefined
+  cacheSuccess?: (url: string, index: number, status: number) => void
 }
 
 export type ExternalLinkOutcome =
@@ -63,15 +66,42 @@ export async function validateExternalLinks(
   const cache = new Map<string, ExternalLinkOutcome>()
   let connectivityError: string | undefined
 
+  function recordOutcome(outcome: ExternalLinkOutcome): void {
+    outcomes.push(outcome)
+    options.onOutcome?.(outcome, outcomes.length - 1)
+  }
+
+  function recordNetworkOutcome(outcome: ExternalLinkOutcome): void {
+    if (outcome.kind === 'ok') {
+      try {
+        options.cacheSuccess?.(outcome.url, outcomes.length, outcome.status)
+      } catch {
+        // Cache failures must not change validation results.
+      }
+    }
+    recordOutcome(outcome)
+  }
+
   for (const url of urls) {
+    let cachedStatus: number | undefined
+    try {
+      cachedStatus = options.getCachedStatus?.(url, outcomes.length)
+    } catch {
+      // Cache failures must not change validation results.
+    }
+    if (cachedStatus !== undefined && Number.isInteger(cachedStatus) && cachedStatus >= 200 && cachedStatus <= 299) {
+      recordOutcome({ url, kind: 'ok', status: cachedStatus })
+      continue
+    }
+
     if (connectivityError !== undefined) {
-      outcomes.push({ url, kind: 'skipped' })
+      recordOutcome({ url, kind: 'skipped' })
       continue
     }
 
     const cached = cache.get(url)
     if (cached !== undefined) {
-      outcomes.push(cached)
+      recordNetworkOutcome(cached)
       continue
     }
 
@@ -88,12 +118,12 @@ export async function validateExternalLinks(
         outcome = { url, kind: 'network-error', message: `Request to ${url} failed: ${targetError}` }
       } catch (probeError) {
         connectivityError = `Request to ${url} failed: ${targetError}; connectivity probe ${connectivityUrl} also failed: ${describeError(probeError)}`
-        outcomes.push({ url, kind: 'skipped' })
+        recordOutcome({ url, kind: 'skipped' })
         continue
       }
     }
     cache.set(url, outcome)
-    outcomes.push(outcome)
+    recordNetworkOutcome(outcome)
   }
 
   return connectivityError === undefined ? { outcomes } : { outcomes, connectivityError }

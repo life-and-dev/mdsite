@@ -98,7 +98,9 @@ After install, the `mdsite` commands are available from any content directory:
 7. `mdsite clean` : Delete the renderer working dir and the generated output (refuses while a tracked process is running).
 8. `mdsite test` : Validate content and links.
 
-`mdsite test` reports issues with source locations and skips `*.draft.md` files. It checks external links with GET requests and reports a connectivity diagnostic. It does not print per-item successes. Warnings alone exit with code 0; errors exit with a nonzero code.
+`mdsite test` reports issues with source locations and skips `*.draft.md` files. It checks external links with GET requests and reports a connectivity diagnostic. It immediately prints adjacent dots as each file is fully verified without errors, including files with warnings. Warnings alone exit with code 0; errors exit with a nonzero code.
+
+Successful external URLs are cached per exact source document in `<paths.build>/external-link-cache.json` (default `.mdsite/external-link-cache.json`) and persist across runs. Cached successes may become stale; delete this cache file to force fresh checks.
 
 All commands operate on the **current working directory** as the content/project directory. `-d`/`--detached` to runs a tracked background webserver, and `--host` (or `--host <addr>`) to expose the server on the network — see the start and preview sections below. Run `mdsite help` for more details.
 
