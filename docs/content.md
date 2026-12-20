@@ -52,12 +52,25 @@ The file named `index.md` at the **root of the content directory** becomes your 
 
 If the homepage is missing, check that an `index.md` exists at the content directory root. A common cause is a `paths.input` value that does not point at the folder actually holding `index.md`.
 
+Markdown links resolve relative to the source file. Expected browser URLs:
+
+| Source file             | Link                                 | Target file                 | Expected URL                              |
+| ----------------------- | ------------------------------------ | --------------------------- | ----------------------------------------- |
+| `index.md`              | `guide.md#top`                       | `guide.md`                  | `/guide#top`                              |
+| `divine/texts/index.md` | `john-1-18.md`                       | `divine/texts/john-1-18.md` | `/divine/texts/john-1-18`                 |
+| `divine/texts.md`       | `texts/john-1-18.md?edition=1#verse` | `divine/texts/john-1-18.md` | `/divine/texts/john-1-18?edition=1#verse` |
+| `divine/texts.md`       | `other.md`                           | `divine/other.md`           | `/divine/other`                           |
+| `divine/texts.md`       | `../guide.md`                        | `guide.md`                  | `/guide`                                  |
+| `divine/texts/index.md` | `../index.md`                        | `divine/index.md`           | `/divine`                                 |
+
+For `/foo`, `foo.md` takes priority over `foo/index.md`. If only `foo/index.md` exists, its canonical URL is `/foo`.
+
 ## 4. What Goes Where
 
-| Location | Holds |
-| --- | --- |
+| Location                                    | Holds                                                |
+| ------------------------------------------- | ---------------------------------------------------- |
 | Config directory (where `mdsite.yml` lives) | `mdsite.yml`, `.nvmrc`, `.gitignore`, favicon source |
-| Content directory (where Markdown lives) | all `*.md` files, including `index.md` |
+| Content directory (where Markdown lives)    | all `*.md` files, including `index.md`               |
 
 Keeping these concerns separate keeps your repository tidy when it also holds non-site files alongside `mdsite.yml`.
 
@@ -100,13 +113,13 @@ paths:
 
 ### Rule syntax
 
-| Rule | Example | Match |
-| --- | --- | --- |
-| Bare name | `notes.md` | That name at any depth |
-| Relative path | `guides/internal.md` | That path within the content directory |
-| Directory | `archive/` | Markdown under that directory |
-| `*` wildcard | `guides/*.private.md` | Matching files at that path level |
-| `**` wildcard | `**/notes.md` | Matching files across directory levels |
+| Rule          | Example               | Match                                  |
+| ------------- | --------------------- | -------------------------------------- |
+| Bare name     | `notes.md`            | That name at any depth                 |
+| Relative path | `guides/internal.md`  | That path within the content directory |
+| Directory     | `archive/`            | Markdown under that directory          |
+| `*` wildcard  | `guides/*.private.md` | Matching files at that path level      |
+| `**` wildcard | `**/notes.md`         | Matching files across directory levels |
 
 Negation with `!` is not supported. Negated or malformed entries are rejected rather than ignored silently.
 
