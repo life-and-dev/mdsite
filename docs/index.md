@@ -96,6 +96,9 @@ After install, the `mdsite` commands are available from any content directory:
 5. `mdsite stop` : Stop tracked detached `mdsite live -d` or `mdsite static -d` processes.
 6. `mdsite prepare github` : Generate a Github Pages deployment workflow.
 7. `mdsite clean` : Delete the renderer working dir and the generated output (refuses while a tracked process is running).
+8. `mdsite test` : Validate content and links.
+
+`mdsite test` reports issues with source locations and skips `*.draft.md` files. It checks external links with GET requests and reports a connectivity diagnostic. It does not print per-item successes. Warnings alone exit with code 0; errors exit with a nonzero code.
 
 All commands operate on the **current working directory** as the content/project directory. `-d`/`--detached` to runs a tracked background webserver, and `--host` (or `--host <addr>`) to expose the server on the network — see the start and preview sections below. Run `mdsite help` for more details.
 
@@ -117,6 +120,7 @@ All commands operate on the **current working directory** as the content/project
 | `site.name`              | derived from `README.md` H1        | Browser title, navbar, breadcrumb root, and web manifest name. `mdsite init` uses the first H1 in `README.md`, then `index.md`, else leaves it empty.                                                                                                                                                                                                                              |
 | `themes.light.colors`    | built-in palette                   | Light theme colour overrides.                                                                                                                                                                                                                                                                                                                                                        |
 | `themes.dark.colors`     | built-in palette                   | Dark theme colour overrides.                                                                                                                                                                                                                                                                                                                                                         |
+
 ## Tutorials
 
 We have prepared a series of tutorials to guide you through every aspect of working with this project.
@@ -163,7 +167,7 @@ We have prepared a series of tutorials to guide you through every aspect of work
 - [MD Site Documentation](https://life-and-dev.github.io/mdsite)
 - [AutoCode](https://ahumandev.github.io/autocode)
 - [Church of God](https://church.ofgod.info)
-- [Kingdom of God](https://kingom.ofgod.info)
+- [Kingdom of God](https://kingdom.ofgod.info)
 - [Our Father God](https://ofgod.info)
 - [Prophecies of God](https://prophecies.ofgod.info)
 - [Son of God](https://son.ofgod.info)

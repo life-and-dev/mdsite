@@ -36,10 +36,15 @@
     "prepublishOnly": "npm test && npm run typecheck && npm run build && npm run verify:package"
   },
   "dependencies": {
+    "ignore": "^7.0.17",
+    "remark-frontmatter": "^5.0.0",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "fs-extra": "^11.4.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

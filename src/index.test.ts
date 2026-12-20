@@ -10,16 +10,19 @@ vi.mock('./commands/preview.js', () => ({ runPreviewCommand: vi.fn() }))
 vi.mock('./commands/stop.js', () => ({ runStopCommand: vi.fn() }))
 vi.mock('./commands/clean.js', () => ({ runCleanCommand: vi.fn() }))
 vi.mock('./commands/prepare.js', () => ({ runPrepareGithubCommand: vi.fn() }))
+vi.mock('./commands/test.js', () => ({ testCommand: vi.fn() }))
 
 import { runCleanCommand } from './commands/clean.js'
 import { runPrepareGithubCommand } from './commands/prepare.js'
 import { runPreviewCommand } from './commands/preview.js'
 import { runStartCommand } from './commands/start.js'
+import { testCommand } from './commands/test.js'
 
 const runCleanCommandMock = vi.mocked(runCleanCommand)
 const runPrepareGithubCommandMock = vi.mocked(runPrepareGithubCommand)
 const runPreviewCommandMock = vi.mocked(runPreviewCommand)
 const runStartCommandMock = vi.mocked(runStartCommand)
+const testCommandMock = vi.mocked(testCommand)
 
 type PackageMetadata = {
   version?: unknown
@@ -43,6 +46,7 @@ describe('root CLI entrypoint', () => {
 
   beforeEach(() => {
     vi.resetModules()
+    testCommandMock.mockReset()
     process.exitCode = undefined
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -67,6 +71,49 @@ describe('root CLI entrypoint', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('-d, --detached'))
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('--host [addr]'))
     expect(errorSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows mdsite test in help output', async () => {
+    process.argv = ['node', 'mdsite', 'help']
+
+    await import('./index.js')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('mdsite test'))
+  })
+
+  it('dispatches mdsite test once without extra success output', async () => {
+    process.argv = ['node', 'mdsite', 'test']
+    testCommandMock.mockResolvedValueOnce(undefined)
+
+    await import('./index.js')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(testCommandMock).toHaveBeenCalledOnce()
+    expect(testCommandMock).toHaveBeenCalledWith(process.cwd())
+    expect(logSpy).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBeUndefined()
+  })
+
+  it('awaits mdsite test and reports handler rejection through shared failure handling', async () => {
+    process.argv = ['node', 'mdsite', 'test']
+    let rejectHandler!: (error: Error) => void
+    testCommandMock.mockReturnValueOnce(new Promise<void>((_resolve, reject) => {
+      rejectHandler = reject
+    }))
+
+    await import('./index.js')
+    expect(testCommandMock).toHaveBeenCalledOnce()
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(process.exitCode).toBeUndefined()
+
+    rejectHandler(new Error('handler failed'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(errorSpy).toHaveBeenCalledWith('Error: handler failed')
+    expect(process.exitCode).toBe(1)
+    expect(logSpy).not.toHaveBeenCalled()
   })
 
   it('dispatches mdsite live in foreground mode by default', async () => {

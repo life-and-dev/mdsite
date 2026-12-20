@@ -114,7 +114,7 @@ Will be rendered as:
 
 ## 7. Mermaid Diagrams
 
-You can create diagrams using [Mermaid syntax](https://mermaid.js.org/ecosystem/tutorials.html):
+You can create diagrams using [Mermaid syntax](https://mermaid.js.org/intro/syntax-reference.html):
 
 ````md
 ```mermaid

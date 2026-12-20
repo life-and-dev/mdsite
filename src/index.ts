@@ -10,6 +10,7 @@ import { runPrepareGithubCommand } from './commands/prepare.js'
 import { runPreviewCommand } from './commands/preview.js'
 import { runStartCommand } from './commands/start.js'
 import { runStopCommand } from './commands/stop.js'
+import { testCommand } from './commands/test.js'
 
 const helpText = `mdsite - local-first CLI for mdsite-nuxt
 
@@ -18,6 +19,7 @@ Usage:
   mdsite init
   mdsite live|live [-d|--detached] [--host [addr]]
   mdsite generate
+  mdsite test
   mdsite static|static [-d|--detached] [--host [addr]]
   mdsite stop
   mdsite clean
@@ -28,6 +30,7 @@ Commands:
   init      Ensure mdsite files exist in the current directory (idempotent; creates missing files, never overwrites)
   live      Start the checked-in mdsite-nuxt renderer for local content (alias: live)
   generate  Build static output through mdsite-nuxt
+  test      Validate the site
   static    Preview the generated site through mdsite-nuxt (alias: static)
   stop      Stop tracked start and preview processes
   version   Print the CLI package version
@@ -125,6 +128,9 @@ async function main(): Promise<void> {
       return
     case 'generate':
       console.log(await runGenerateCommand(currentDirectory))
+      return
+    case 'test':
+      await testCommand(process.cwd())
       return
     case 'preview':
     case 'static':
