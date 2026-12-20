@@ -20,15 +20,30 @@ The rest of this page maps the repository, explains how the two parts integrate,
 
 ## 0. First-time setup
 
-After a fresh clone, run `npm ci` once at the repo root before any `tsc`/typecheck or test task:
+After a fresh clone, initialise the renderer submodule and install the CLI dependencies from the repo root:
 
 ```sh
+git submodule update --init --recursive
 npm ci
+npm run build
 ```
 
-`package.json` lists devDeps such as `@types/node`, but a fresh clone has an empty `node_modules/`. Without `npm ci`, `npx tsc -p tsconfig.scripts.json --noEmit` fails on Node built-in imports like `node:fs` with errors such as `Cannot find name 'node:fs'` or `Cannot find module 'node:fs'`. Re-run `npm ci` whenever the lockfile or `package.json` devDeps change.
+`npm run build` compiles the CLI into `dist/`, including `dist/index.js`, declarations, and source maps. It does not build a static site. `bin/mdsite.js` launches the compiled CLI.
 
-> The CLI orchestrates `npm ci` for the renderer (`mdsite-nuxt/`) on its own; the step above is only for the CLI's own root-level devDeps used by typecheck and tests.
+From the repo root, run:
+
+```sh
+node bin/mdsite.js help
+node bin/mdsite.js live
+```
+
+To run against another content directory containing `mdsite.yml`, change to that directory and use the absolute path to the checkout:
+
+```sh
+node /absolute/path/to/mdsite/bin/mdsite.js live
+```
+
+Use `node bin/mdsite.js generate` from the repo root to build the configured static site. The output goes to `paths.output` (default `.output/`), rather than `dist/`. The CLI installs renderer dependencies when needed; the checked-out `mdsite-nuxt/` submodule is required for local development.
 
 ## 1. Repository layout
 
@@ -51,7 +66,7 @@ mdsite/
 └── vitest.config.ts    # CLI test config (includes src/**/*.test.ts)
 ```
 
-The published npm package contains only `bin/`, `dist/`, `mdsite-nuxt/`, and `README.md` (see the `files` field in `package.json`). Everything else is repo-only.
+The published npm package contains only `bin/`, `dist/`, `mdsite-nuxt/`, and `README.md` (see the `files` field in `package.json`). Everything else is repo-only. Packaged installs materialize the bundled renderer into `<paths.build>` and run that copy.
 
 ## 2. The mdsite-nuxt git submodule
 
@@ -86,10 +101,6 @@ The parent repo records the submodule by commit SHA, so this bump is a normal co
 
 See [Renderer (mdsite-nuxt submodule)](develop/nuxt) for how to customize the renderer or extend it with custom Nuxt components.
 
-### Working with the submodule
-
-After a fresh clone of this repo, initialise the submodule:
-
 ## 3. CLI architecture
 
 The CLI is a thin orchestrator. It does not contain any rendering logic — all rendering happens inside `mdsite-nuxt`. The CLI's job is to:
@@ -103,12 +114,12 @@ Each module ships next to a `*.test.ts` file (for example `src/index.test.ts`, `
 
 ### Module breakdown
 
-| Path            | Responsibility                                                                                                                                                                      |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`  | CLI entrypoint. Parses `process.argv`, dispatches to a command handler.                                                                                                             |
-| `src/commands/` | One file per command. Each handler takes a content directory (and options) and returns a status string.                                                                             |
-| `src/config/`   | Defines the `MdsiteConfig` schema, default values produced by `init`, and the `menu` and `footer` parsers for `mdsite.yml`'s `menu:` and `footer:` sections.          |
-| `src/process/`  | `child-process.ts` wraps foreground and background spawning. `runtime-state.ts` writes tracked-detached runtime state (PIDs/logs) into the renderer working dir (`<paths.build>`).                                 |
+| Path | Responsibility |
+| --- | --- |
+| `src/index.ts` | CLI entrypoint. Parses `process.argv`, dispatches to a command handler. |
+| `src/commands/` | One file per command. Each handler takes a content directory (and options) and returns a status string. |
+| `src/config/` | Defines the `MdsiteConfig` schema, default values produced by `init`, and the `menu` and `footer` parsers for `mdsite.yml`'s `menu:` and `footer:` sections. |
+| `src/process/` | `child-process.ts` wraps foreground and background spawning. `runtime-state.ts` writes tracked-detached runtime state (PIDs/logs) into `<paths.build>`. |
 | `src/renderer/` | `mdsite-nuxt.ts` is the bridge: it resolves the renderer directory, installs its dependencies if missing, writes `.env` and `content.config.yml`, and invokes the right npm script. |
 
 ## 4. How the CLI and Nuxt integrate
@@ -122,16 +133,16 @@ graph TB
     C --> D[Write content.config.yml + .env]
     D --> E[Install renderer deps if missing]
     E --> F[Run npm script: dev / generate / preview]
-    F --> G[Browser or .output/public]
+    F --> G[Browser or configured output directory]
 ```
 
-| CLI command       | Renderer script | Foreground | Background |
-| ----------------- | --------------- | ---------- | ---------- |
-| `mdsite live`    | `dev`           | yes        | with `-d`  |
-| `mdsite generate` | `generate`      | yes        | —          |
-| `mdsite static`  | `preview`       | yes        | with `-d`  |
+| CLI command | Renderer script | Foreground | Background |
+| --- | --- | --- | --- |
+| `mdsite live` | `dev` | yes | with `-d` |
+| `mdsite generate` | `generate` | yes | — |
+| `mdsite static` | `preview` | yes | with `-d` |
 
-Background runs are tracked via state files in the renderer working dir (`<paths.build>`, e.g. `.mdsite/`) so `mdsite stop` can find and terminate them.
+Background runs are tracked via state files in `<paths.build>` so `mdsite stop` can find and terminate them, including when the local renderer runs in place.
 
 When the configured port is occupied, Nuxt falls back to the next free one. The CLI detects the actual port by tailing `live.log`/`static.log` for the `Local:` (dev) or `Listening on` (Nitro preview) URL line, then waits for and opens that port instead of the configured one. If the log line never appears before the readiness timeout, the CLI falls back to the configured port.
 
@@ -143,11 +154,10 @@ When the configured port is occupied, Nuxt falls back to the next free one. The 
 
 Renderer resolution is **dev-aware**:
 
-- **Dev repo / submodule in place** — when the bundled renderer is the local `mdsite-nuxt/` submodule and is NOT inside `node_modules` (the normal case in this repo), the CLI runs it **in place**, so live-editing of `mdsite-nuxt/` keeps working.
-- **End users (`node_modules`)** — when the bundled renderer lives inside `node_modules` (an `npm install` / `npx` / CI run), the CLI **materializes** a copy into `<content-dir>/<paths.build>` (default `.mdsite`) and runs there.
-- If the resolved renderer directory has no `node_modules`, the CLI runs `npm install` in it.
+- **Local checkout** — the CLI runs the checked-out `mdsite-nuxt/` submodule in place, allowing live edits to the renderer.
+- **Packaged install** — the CLI materializes the bundled renderer into `<paths.build>` (default `.mdsite/`) in the content directory and runs it there.
 
-`mdsite prepare github` never clones or pulls the renderer itself; the generated workflow is self-adapting and still expects `<paths.build>` to be materializable in CI.
+If the renderer directory has no `node_modules`, the CLI installs its dependencies as described below. `mdsite prepare github` does not clone or pull the renderer.
 
 ### Step 3: Write compatibility artifacts
 
@@ -164,7 +174,7 @@ If the renderer directory has no `node_modules`, the CLI runs `npm ci` (when a l
 
 ### Step 5: Run the renderer script
 
-Finally, the CLI spawns `npm run <script>` inside the renderer directory, where `<script>` is one of:
+Finally, the CLI spawns the renderer's npm script: `dev` for `live`, `generate` for `generate`, or `preview` for `static`.
 
 ## 5. Configuration model
 
@@ -177,31 +187,23 @@ Finally, the CLI spawns `npm run <script>` inside the renderer directory, where 
 
 ## 6. Build artifacts and runtime state
 
-| Path                             | Written by                       | Purpose                                              |
-| -------------------------------- | -------------------------------- | ---------------------------------------------------- |
-| `dist/`                          | `npm run build` (tsc)            | Compiled CLI loaded by `bin/mdsite.js`.              |
-| `.<paths.build>/` (e.g. `.mdsite/`)              | `start -d` / `preview -d`        | Tracked-detached runtime state: `live.json`/`static.json` (PIDs, ports) + `live.log`/`static.log`. |
-| `.<paths.build>/.output/` (e.g. `.mdsite/.output/`) | `mdsite generate` / `mdsite static` | Nitro's build output (the prerendered site + assets). `mdsite generate` then copies `.<paths.build>/.output/public/` to `.<paths.output>/public/`. |
-| `.<paths.build>/public/` (e.g. `.mdsite/public/`) | renderer favicon pipeline        | Generated `favicon.svg`/`favicon.ico`/`apple-touch-icon.png`/`icon-192.png`/`icon-512.png` + `site.webmanifest`. |
-| `.<paths.output>/public/`        | `mdsite generate` (via renderer) | The static site, ready to deploy.                    |
-| `mdsite-nuxt/.env`               | every CLI run                    | Points the renderer at the active content directory; in dev also sets `MDSITE_NITRO_OUTPUT_DIR` to redirect the build output to `.<paths.build>/.output/`. |
-| `mdsite-nuxt/content.config.yml` | every CLI run                    | Serialized site config consumed by the renderer.     |
+| Path | Written by | Purpose |
+| --- | --- | --- |
+| `dist/` | `npm run build` | Compiled CLI, declarations, and source maps. `bin/mdsite.js` launches `dist/index.js`. |
+| Resolved renderer directory | CLI renderer preparation | `.env` and `content.config.yml` connect the renderer to the active content directory. |
+| `<paths.build>` (default `.mdsite/`) | Detached `live` / `static` | `live.json`, `static.json`, `live.log`, and `static.log` track background processes, including in local checkouts. |
+| `<paths.build>` (default `.mdsite/`) | Renderer preparation | Working directory for the materialized renderer in packaged installs. |
+| `<paths.output>` (default `.output/`) | `mdsite generate` | Generated static site for deployment. |
 
-`<paths.build>` and `<paths.output>` are resolved relative to the **project root** (the directory containing `mdsite.yml`), not the markdown content directory or the cwd. With `paths.input: docs`, the build artifacts live in `.mdsite/` and `.output/` at the project root alongside `mdsite.yml`; only the markdown sources live in `docs/`.
+`<paths.build>` and `<paths.output>` are resolved relative to the directory containing `mdsite.yml`. With `paths.input: docs`, Markdown sources live in `docs/`, while the default build and output directories are alongside `mdsite.yml`.
 
-In dev mode (when the CLI is run from this repo), the renderer IS the checked-in `mdsite-nuxt/` submodule, so `mdsite-nuxt/.env` and `mdsite-nuxt/content.config.yml` are written there. The CLI sets `MDSITE_NITRO_OUTPUT_DIR` in the env so Nitro writes to `.<paths.build>/.output/` instead of inside the submodule — the submodule itself stays free of build artifacts.
+In a local checkout, the resolved renderer directory is the `mdsite-nuxt/` submodule; packaged installs use the materialized renderer in `<paths.build>`. Compatibility files are written in the resolved renderer directory. Detached-process state and logs are written in `<paths.build>` in both cases.
 
-Most of these are gitignored. `.mdsite/` is fully gitignored and the renderer source is materialized here from the bundled `mdsite-nuxt/` on every CLI run; nothing under `.<paths.build>/` or `.<paths.output>/` should be committed. `mdsite clean` is the user-facing way to delete `.<paths.build>/` (which includes its `.output/` and runtime state files) and `.<paths.output>/` (default `.mdsite/` and `.output/`). It refuses to run while a tracked start/preview process is alive, so the usual pre-cleanup is `mdsite stop` (or the foreground `Ctrl+C`).
-
-- No `actions/setup-node` `cache: npm` and no `actions/cache@v5` step.
-- Every CI run does a clean `npm install` via `mdsite generate`'s built-in `ensureRendererDependencies` step.
-- `mdsite generate` materializes the renderer from the bundled `mdsite-nuxt/` (creating `.mdsite/package-lock.json` from the CLI's own lockfile), then runs `npm ci` against it.
-
-**Why no cache:** The `mdsite` CLI bundles the renderer, so the dependency tree is determined by the CLI release, not by anything the user commits. A cache keyed on a non-existent user-controlled lockfile would either fail (Setup Node throws when the file is missing) or be shared across unrelated repos on the same CLI version (serving stale dependencies after a CLI upgrade). The CLI does not optimize CI install performance — that's the user's CI tuning concern. The default workflow is simple, correct, and version-agnostic.
+`mdsite clean` deletes the configured build and output directories. It refuses to run while a tracked detached process is alive; run `mdsite stop` first.
 
 ### Generated CI workflow (`mdsite prepare github`)
 
-`mdsite prepare github` writes `.github/workflows/deploy.yml`. The generated workflow is **deliberately cache-free**:
+`mdsite prepare github` writes `.github/workflows/deploy.yml` for the current content directory.
 
 ## 7. Technology stack
 

@@ -2,17 +2,21 @@
 
 This page explains how to cut a new release of `@life-and-dev/mdsite`. For the contributor overview, start at [Developing mdsite](../develop.md).
 
-Releases are **tag-driven**: a local script bumps the version, builds, verifies, commits, tags, and pushes. Pushing the tag triggers a GitHub Actions workflow that publishes to npm with provenance and creates the GitHub Release.
+Releases are **tag-driven**: a local script synchronizes versions, verifies the package, pushes the renderer, then commits, tags, and pushes the root release. Pushing the tag triggers a GitHub Actions workflow that publishes to npm with provenance and creates the GitHub Release.
 
 ## 1. Prerequisites
 
 Before cutting a release, confirm:
 
-- You have push access to [`life-and-dev/mdsite`](https://github.com/life-and-dev/mdsite) on the `main` branch.
-- The working tree is clean on `main` and up to date with `origin/main`.
-- The `mdsite-nuxt` submodule pointer is at the commit you want to ship.
+- You have push access to [`life-and-dev/mdsite`](https://github.com/life-and-dev/mdsite) and the renderer repository.
+- The root and `mdsite-nuxt` working trees are clean, including untracked files.
+- The renderer submodule is initialized and checked out on a branch, not a detached HEAD.
+- The renderer `origin` push URL exactly matches its URL in `.gitmodules`. The matching remote branch exists, and its tip is an ancestor of local HEAD.
+- The renderer can fetch from `origin` and a push dry run succeeds.
 - npm **Trusted Publisher** is configured for `@life-and-dev/mdsite` (see section 5 below).
 - `npm publish --provenance` will work from GitHub Actions — the workflow needs `id-token: write` permission (already set in `.github/workflows/npm-publish.yml`).
+
+The script does not check that the root branch is `main` or up to date with `origin/main`. Check both before releasing.
 
 ## 2. Cut the release locally
 
@@ -25,17 +29,17 @@ npm run release:version -- major    # x.0.0 breaking
 npm run release:version -- 1.2.3    # exact version
 ```
 
-[The `release:version` script](https://github.com/life-and-dev/mdsite/blob/main/scripts/release-version.ts) automates the boring parts:
+[The `release:version` script](https://github.com/life-and-dev/mdsite/blob/main/scripts/release-version.ts) performs these steps:
 
-1. **Bumps the version** in `package.json` and `package-lock.json` via `npm version --no-git-tag-version`.
-2. **Type-checks** the CLI (`npm run typecheck`).
-3. **Builds** `dist/` (`npm run build`).
-4. **Verifies the package layout** (`npm run verify:package`). This catches missing files, wrong bin path, wrong package name, and missing `files` entries before publish.
-5. **Commits** as `chore: release v<version>`.
-6. **Tags** the commit as `v<version>` (annotated).
-7. **Pushes** the local commit and the `v<version>` tag to `origin/main` via `git push --follow-tags origin HEAD:main` (using `spawnSync`).
+1. Validates the argument and runs preflight checks.
+2. Bumps root and renderer versions and verifies their manifests and lockfiles.
+3. Runs type-checking (`npm run typecheck`), builds `dist/` (`npm run build`), and verifies the package layout (`npm run verify:package`). It does not run tests.
+4. Commits renderer manifests if changed, then pushes renderer HEAD to its current `origin` branch.
+5. Verifies the renderer branch through the URL in `.gitmodules`.
+6. Stages the root manifests and submodule gitlink, commits as `chore: release v<version>`, and creates an annotated `v<version>` tag.
+7. Pushes root HEAD to `origin/main` and follows tags with `git push --follow-tags origin HEAD:main`.
 
-The push is non-interactive and runs from inside the script. It fails loudly if `origin` cannot be reached, authentication fails, or the push is rejected — in that case no commit or tag is left on the remote and the script exits non-zero.
+The renderer push happens before the root push. Failures do not roll back changes; a push can partially succeed. Inspect both repositories and remotes before retrying (see section 6).
 
 ### What gets published
 
@@ -58,7 +62,7 @@ The published package contains only the paths listed in `package.json`'s `files`
 
 ## 3. Review the local commit and tag
 
-After the script completes (and before CI picks up the tag), inspect what was created:
+After the script completes, inspect what was created and pushed. CI may already have started:
 
 ```bash
 git log -1 --stat                    # the chore: release v<version> commit
@@ -67,15 +71,16 @@ git tag --list 'v*' | tail           # recent tags
 git ls-remote origin 'refs/tags/v*'  # confirm the tag reached origin
 ```
 
-If anything looks wrong, the script has already pushed the commit and the `v<version>` tag to `origin`, so recovery involves the local branch and the remote tag — see section 6 for the full cleanup path.
+If anything looks wrong, inspect both repositories and remotes before recovery (see section 6).
 
 ## What the script pushed
 
-The `release:version` script's final step pushes the local commit and the `v<version>` tag to `origin/main` using `git push --follow-tags origin HEAD:main`. There is nothing to push manually.
+The script pushes renderer HEAD to its current `origin` branch first, then pushes root HEAD and the `v<version>` tag to `origin/main` using `git push --follow-tags origin HEAD:main`. On success, there is nothing to push manually.
 
 ```bash
 git ls-remote origin 'refs/tags/v*'  # confirm the tag reached origin
-git log --oneline -1 origin/main     # confirm origin/main points at the chore: release commit
+git fetch origin main
+git log --oneline -1 origin/main     # inspect the remote-tracking branch
 ```
 
 > [!WARNING]
@@ -87,7 +92,7 @@ Watch the workflow run:
 https://github.com/life-and-dev/mdsite/actions/workflows/npm-publish.yml
 ```
 
-A successful run publishes `<version>` to [npmjs.com/package/@life-and-dev/mdsite](https://www.npmjs.com/package/@life-and-dev/mdsite) within a minute or two.
+A successful run publishes `<version>` to [npmjs.com/package/@life-and-dev/mdsite](https://www.npmjs.com/package/@life-and-dev/mdsite).
 
 ## 5. One-time setup: npm Trusted Publisher
 
@@ -100,22 +105,23 @@ The publish workflow uses [npm provenance](https://docs.npmjs.com/generating-pro
 
 Once configured, no secrets are needed — GitHub Actions obtains a short-lived OIDC token signed by GitHub, and npm verifies it against the Trusted Publisher config.
 
-## 6. What if the publish workflow fails?
+## 6. Recover from a failure
 
-If CI fails after the script pushed the tag:
+The release script does not roll back on failure. Before retrying, inspect the working trees, commits, branches, and remotes in both the root repository and `mdsite-nuxt`, as well as local and remote tags. The renderer may already be pushed, and a remote push can partially succeed. Reconcile the actual state before choosing how to continue; do not assume a failed push left the remote unchanged.
 
-1. **Do not re-tag the same version.** A failed publish does not consume the version on npm if the workflow errored before `npm publish`.
-2. Read the failed step's logs. Common causes:
-   - Trusted Publisher not configured → fix on npmjs.com and re-run the workflow from the Actions UI (`workflow_dispatch`).
-   - `verify:package` failed → a required file is missing from the tag. The script has already pushed the local commit and the `v<version>` tag to `origin`, so cleanup touches both sides: delete the remote tag, reset the local `main` branch back past the `chore: release` commit, fix the issue, then re-run `npm run release:version -- <bump>`.
-3. To re-run without cutting a new version, use the workflow's `workflow_dispatch` input and pass the existing tag name.
+If CI fails after the tag was pushed:
+
+1. Check whether the version was published on npm. Published versions cannot be overwritten.
+2. Read the failed step's logs. If Trusted Publisher is not configured, fix it on npmjs.com.
+3. If the existing tag is correct, re-run the workflow using its `workflow_dispatch` input and the existing tag name. If the tag needs changes, inspect and reconcile the local and remote release state before cutting another release; do not blindly re-tag or reset.
 
 ## 7. Release checklist
 
 A quick summary you can paste into a PR description:
 
-- [ ] All tests pass (`npm test`).
-- [ ] `mdsite-nuxt` submodule is at the desired commit.
+- [ ] All tests pass (`npm test`); the release script does not run them.
+- [ ] Root and renderer working trees are clean, including untracked files; root branch is `main` and up to date.
+- [ ] Renderer is initialized on the desired branch, and its remote URL, branch, fetch, and push dry run meet the prerequisites.
 - [ ] `npm run release:version -- <bump>` succeeded locally.
 - [ ] GitHub Actions `npm publish` workflow went green.
 - [ ] New version is visible on [npmjs.com](https://www.npmjs.com/package/@life-and-dev/mdsite).
@@ -124,4 +130,3 @@ A quick summary you can paste into a PR description:
 
 > [!TIP]
 > Releases are immutable on npm. Once a version is published it cannot be overwritten — only deprecated or bumped. That is why the release script verifies everything locally before tagging, and why CI re-verifies before publishing.
-

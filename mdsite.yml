@@ -28,6 +28,9 @@ site:
   favicon: logo.svg
   name: MD Site Documentation
 themes:
+  layout:
+    menu-width: 280
+    toc-width: 320
   light:
     colors:
       primary: "#0969da"
